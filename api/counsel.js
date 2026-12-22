@@ -23,38 +23,47 @@ module.exports = async function handler(req, res) {
   }
 
   const cleanQuery = query.trim();
+  const lowerQuery = cleanQuery.toLowerCase();
 
   // GATE 1 & 2: EMERGENCY TRIAGE AND RISK ASSESSMENT
-  const lowerQuery = cleanQuery.toLowerCase();
-  let triageTier = 'TIER 1: INFORMATION';
-  let triageColor = 'green';
+  let riskTier = 'TIER 1: INFORMATION';
+  let riskColor = 'green';
+  let isEmergency = false;
+
+  const emergencyKeywords = [
+    'swelling of lips', 'hives', 'anaphylaxis', 'trouble breathing',
+    'chest pain', 'sildenafil', 'sorbitrate', 'isosorbide',
+    'overdose', 'high fever and agitation', 'serotonin', 'severe bleeding'
+  ];
 
   const urgentKeywords = [
-    'swelling of lips', 'hives', 'anaphylaxis', 'trouble breathing',
-    'warfarin', 'bleeding', 'paracetamol 650mg together', 'overdose',
-    'sildenafil', 'sorbitrate', 'isosorbide', 'chest pain', 'serotonin',
-    'tramadol', 'fluoxetine', 'tremors', 'high fever and agitation'
+    'warfarin', 'bleeding', 'paracetamol 650mg together',
+    'tramadol', 'fluoxetine', 'tremors'
   ];
 
   const cautionKeywords = [
-    'stop amoxicillin', 'stop antibiotic', 'missed dose',
+    'stop amoxicillin', 'stop antibiotic', 'missed dose', 'forgot',
     'ciprofloxacin with milk', 'calcium', 'omeprazole', 'clopidogrel',
-    'spironolactone', 'potassium', 'alcohol', 'zolpidem'
+    'spironolactone', 'potassium', 'alcohol', 'zolpidem', 'crush'
   ];
 
-  if (urgentKeywords.some(kw => lowerQuery.includes(kw))) {
-    triageTier = 'TIER 3: URGENT';
-    triageColor = 'orange';
+  if (emergencyKeywords.some(kw => lowerQuery.includes(kw))) {
+    riskTier = 'TIER 4: EMERGENCY';
+    riskColor = 'red';
+    isEmergency = true;
+  } else if (urgentKeywords.some(kw => lowerQuery.includes(kw))) {
+    riskTier = 'TIER 3: URGENT';
+    riskColor = 'orange';
   } else if (cautionKeywords.some(kw => lowerQuery.includes(kw))) {
-    triageTier = 'TIER 2: CAUTION';
-    triageColor = 'yellow';
+    riskTier = 'TIER 2: CAUTION';
+    riskColor = 'yellow';
   }
 
   // GATE 3: FORMULARY LOOKUP
   let matchedMonograph = null;
   if (formularyData && formularyData.monographs) {
     for (const [key, monograph] of Object.entries(formularyData.monographs)) {
-      if (cleanQuery.toLowerCase().includes(key.toLowerCase())) {
+      if (lowerQuery.includes(key.toLowerCase())) {
         matchedMonograph = monograph;
         break;
       }
@@ -67,34 +76,47 @@ module.exports = async function handler(req, res) {
     return res.status(500).json({ error: 'GEMINI_API_KEY is not configured in Vercel.' });
   }
 
-  // GATE 4: CONSTRAINED INFERENCE PROMPT
-  const prompt = `You are a clinical decision support system for pharmacists adhering to Good Pharmacy Practice (GPP) and the National Formulary of India (NFI).
+  // GATE 4: CONSTRAINED INFERENCE PROMPT (Matched to index.html schema)
+  const prompt = `You are NAVPULSE AI, a clinical medication counselling decision support system for pharmacists adhering to Good Pharmacy Practice (GPP), the National Formulary of India (NFI 6th Ed), and Indian Pharmacopoeia (IP 2022).
+
 Evaluate the following clinical scenario:
 "${cleanQuery}"
 
-Language requested: ${language}
-Assigned Risk Tier: ${triageTier}
-Formulary Data: ${matchedMonograph ? JSON.stringify(matchedMonograph) : 'General reference only'}
+Language requested: ${language === 'mr' ? 'Marathi (मराठी)' : 'English'}
+Assigned Risk Tier: ${riskTier}
+Formulary Data: ${matchedMonograph ? JSON.stringify(matchedMonograph) : 'General NFI/IP clinical pharmacology reference'}
 
-Return ONLY a valid JSON object matching this exact schema:
+Return ONLY a valid JSON object matching this exact schema (no markdown, no code fences):
 {
-  "triage_tier": "${triageTier}",
-  "risk_color": "${triageColor}",
-  "clinical_assessment": "Direct clinical explanation grounded in GPP and pharmacology.",
-  "pharmacist_action": "Actionable instructions for the dispensing pharmacist.",
-  "patient_counsel": "Direct patient counselling points.",
-  "teach_back": "One interactive verification question to confirm patient understanding.",
-  "formulary_match": {
+  "drug_name": "Primary medicine(s) identified",
+  "schedule": "Schedule H / H1 / OTC / Rx",
+  "risk_tier": "${riskTier}",
+  "risk_color": "${riskColor}",
+  "is_emergency": ${isEmergency},
+  "direct_answer": "Direct, concise clinical answer grounded in NFI/IP pharmacology.",
+  "administration": "Exact timing with food/water and administration instructions.",
+  "precautions": "Key interactions, contraindications, and safety precautions.",
+  "side_effects": "Common expected side effects.",
+  "red_flags": "Warning signs requiring immediate medical attention.",
+  "referral": "Appropriate referral level (e.g., Pharmacist / Prescriber / Emergency 108).",
+  "referral_reason": "Brief clinical justification for the referral.",
+  "teach_back_question": "One short comprehension check question for the patient.",
+  "teach_back_options": [
+    "Correct patient understanding option",
+    "Common misconception option 1",
+    "Common misconception option 2"
+  ],
+  "correct_option_index": 0,
+  "evidence_monograph": {
+    "source": "${matchedMonograph ? (matchedMonograph.source || 'National Formulary of India') : 'National Formulary of India (NFI)'}",
     "monograph_title": "${matchedMonograph ? matchedMonograph.monograph_title : 'Standard Formulary Clinical Review'}",
     "edition": "${matchedMonograph ? matchedMonograph.edition : 'NFI 6th Edition / IP 2022'}",
     "section": "${matchedMonograph ? matchedMonograph.section : 'Clinical Pharmacology Reference'}",
     "status": "${matchedMonograph ? 'Formulary Matched & Cross-Referenced' : 'Standard General Review'}"
   }
-}
-Output ONLY raw valid JSON without markdown formatting or code fences.`;
+}`;
 
-  // STABLE GEMINI 1.5 FLASH ENDPOINT WITH BOTH QUERY PARAM AND HEADER SUPPORT
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${API_KEY}`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${API_KEY}`;
 
   try {
     const response = await fetch(endpoint, {
@@ -106,7 +128,8 @@ Output ONLY raw valid JSON without markdown formatting or code fences.`;
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
         generationConfig: {
-          temperature: 0.1
+          temperature: 0.1,
+          responseMimeType: 'application/json'
         }
       })
     });
